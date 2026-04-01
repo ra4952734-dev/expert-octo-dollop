@@ -1,0 +1,74 @@
+name: Windows-Diagnostics-Session
+on:
+  workflow_dispatch:
+
+jobs:
+  run-diagnostic:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Configure RDP Settings
+        shell: pwsh
+        run: |
+          # Enable RDP and allow through firewall
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+      - name: Setup User Account
+        shell: pwsh
+        run: |
+          $user = "DebugAdmin"
+          # Generates a random password for security
+          $password = -join ((65..90) + (97..122) + (48..57) | Get-Random -Count 16 | ForEach-Object {[char]$_})
+          $secPass = ConvertTo-SecureString $password -AsPlainText -Force
+          
+          New-LocalUser -Name $user -Password $secPass -FullName "Diagnostic User"
+          Add-LocalGroupMember -Group "Administrators" -Member $user
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $user
+          
+          Write-Host "----------------------------------------------"
+          Write-Host "LOGIN CREDENTIALS"
+          Write-Host "Username: $user"
+          Write-Host "Password: $password"
+          Write-Host "----------------------------------------------"
+
+      - name: Install and Connect Tailscale
+        shell: pwsh
+        run: |
+          # Download and Install Tailscale MSI
+          $msiUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          Write-Host "Downloading Tailscale..."
+          Invoke-WebRequest -Uri $msiUrl -OutFile "tailscale.msi"
+          
+          Write-Host "Installing Tailscale..."
+          Start-Process msiexec.exe -ArgumentList "/i tailscale.msi /quiet /norestart" -Wait
+          
+          # Wait for service to initialize
+          Start-Sleep -Seconds 5
+          
+          # Use the full path to the tailscale executable
+          $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
+          
+          Write-Host "Connecting to Tailscale..."
+          & $tsExe up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-windows-diag
+          
+          $ip = & $tsExe ip -4
+          Write-Host "----------------------------------------------"
+          Write-Host "TAILSCALE IP: $ip"
+          Write-Host "----------------------------------------------"
+
+      - name: Keep Alive Loop
+        shell: pwsh
+        run: |
+          Write-Host "System is active. Connect via RDP using the Tailscale IP."
+          Write-Host "This session will stay open for 6 hours unless cancelled."
+          
+          $counter = 0
+          while ($counter -lt 360) {
+              $time = Get-Date -Format "HH:mm:ss"
+              Write-Host "[$time] Session active... ($counter minutes elapsed)"
+              Start-Sleep -Seconds 60
+              $counter++
+          }
